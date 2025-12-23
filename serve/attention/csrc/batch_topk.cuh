@@ -4,7 +4,7 @@
 
 #include <cuda_runtime.h>
 #include <optional>
-#include <raft/matrix/detail/select_k.cuh>
+#include <raft/matrix/select_k.cuh>
 
 using namespace raft::matrix::detail::select::radix::impl;
 

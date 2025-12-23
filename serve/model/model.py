@@ -66,7 +66,7 @@ class KVPool:
         )
 
         # NOTE(Yilong): This could be super slow on certain machines.
-        self._MAX_CPU_CAPACITY = math.ceil(self.capacity * 1.5)
+        self._MAX_CPU_CAPACITY = math.ceil(self.capacity * 0.8)
         self._free_cpu = array.array("i", range(self._MAX_CPU_CAPACITY))
         self._physical_mem_cpu = torch.empty(
             (

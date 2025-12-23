@@ -9,10 +9,13 @@ cd eval/benchmarks
 export PYTHONOPTIMIZE=1
 export ENABLE_INTRA_NODE_COMM=1
 
+# MODELS=(
+#   "Qwen/Qwen3-1.7B"
+#   "Qwen/Qwen3-8B"
+#   "Qwen/Qwen3-14B"
+# )
 MODELS=(
-  "Qwen/Qwen3-1.7B"
-  "Qwen/Qwen3-8B"
-  "Qwen/Qwen3-14B"
+  "/root/autodl-tmp/qwen3-1.7b"
 )
 
 # Datasets to evaluate
