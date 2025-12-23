@@ -452,45 +452,12 @@ class SpecScheduler(BaseScheduler):
             )
 
             # 4. 移至 CPU
-            _cpu_entropy = _log_entropy.float().cpu().numpy()
-            _cpu_p_draft = _p_draft_token.float().cpu().numpy()
-            _cpu_p_accept = _p_accept_ratio.float().cpu().numpy()
-
-            # 5. 写入文件 (利用之前收集的 _log_req_metadata，无需再次遍历 active_requests)
-            import csv
-            import os
-            _log_filename = "/root/SparseSpec/result/draft_metrics.csv"
-            _write_header = not os.path.exists(_log_filename)
-            
-            with open(_log_filename, "a", newline="") as _f:
-                _writer = csv.writer(_f)
-                if _write_header:
-                    _writer.writerow([
-                        "req_id", "global_step", "draft_step_idx", 
-                        "entropy", "p_draft", "p_accept"
-                    ])
+            _stash_entropy = _log_entropy.float().cpu().numpy()
+            _stash_p_draft = _p_draft_token.float().cpu().numpy()
+            _stash_p_target = _p_target_token.float().cpu().numpy() # [新增需求]
+            _stash_p_accept_ratio = _p_accept_ratio.float().cpu().numpy()    
                 
-                _cursor = 0
-                for _meta in _log_req_metadata:
-                    _n = _meta["num_draft"]
-                    _base = _meta["base_step"]
-                    
-                    # 切片取出当前 request 的数据
-                    _sub_entropy = _cpu_entropy[_cursor : _cursor + _n]
-                    _sub_p_draft = _cpu_p_draft[_cursor : _cursor + _n]
-                    _sub_p_accept = _cpu_p_accept[_cursor : _cursor + _n]
-                    
-                    for k in range(_n):
-                        _writer.writerow([
-                            _meta["req_id"],
-                            _base + k,             # 总共推理步数
-                            k + 1,                 # Draft 推理步数 (1, 2, 3...)
-                            f"{_sub_entropy[k]:.4f}",
-                            f"{_sub_p_draft[k]:.6f}",
-                            f"{_sub_p_accept[k]:.6f}"
-                        ])
-                    _cursor += _n
-            # ================= [END] Logging Logic =================
+            # ================= [END] Phase 1: Metric Calculation ===================
 
             # 3. perform verification
             nvtx.range_push("Perform verification")
@@ -519,6 +486,63 @@ class SpecScheduler(BaseScheduler):
                 vocab_size=self.kv_pool.vocab_size,
             )
             nvtx.range_pop()
+
+             # ================= [START] Phase 2: Logging with Result =================
+            import csv
+            import os
+            _log_filename = "/root/SparseSpec/result/draft_metrics.csv"
+            _write_header = not os.path.exists(_log_filename)
+            
+            with open(_log_filename, "a", newline="") as _f:
+                _writer = csv.writer(_f)
+                if _write_header:
+                    _writer.writerow([
+                        "req_id", "global_step", "draft_step_idx", 
+                        "entropy", "p_draft", "p_target", "p_accept_ratio", "is_accepted"
+                    ])
+
+                _cursor = 0
+                # 遍历之前收集的元数据
+                # output_token_ids_host 的顺序和 _log_req_metadata 的顺序是一致的
+                for _i, _meta in enumerate(_log_req_metadata):
+                    _n_draft = _meta["num_draft"]
+                    _base_step = _meta["base_step"]
+                    
+                    # 获取当前 Request 的验证结果
+                    # output_token_ids_host[_i] 包含: [通过的Draft Tokens] + [1个Bonus Token]
+                    # 所以通过的 Draft 数量 = len(output) - 1
+                    _accepted_seq = output_token_ids_host[_i]
+                    _num_accepted = len(_accepted_seq) - 1
+
+                    # 取出暂存的数据切片
+                    _sub_entropy = _stash_entropy[_cursor : _cursor + _n_draft]
+                    _sub_p_draft = _stash_p_draft[_cursor : _cursor + _n_draft]
+                    _sub_p_target = _stash_p_target[_cursor : _cursor + _n_draft]
+                    _sub_p_ratio = _stash_p_accept_ratio[_cursor : _cursor + _n_draft]
+                    
+                    for k in range(_n_draft):
+                        # 判断 is_accepted 状态
+                        # 1: 接受, 0: 拒绝, -1: 没算(短路)
+                        if k < _num_accepted:
+                            _status = 1
+                        elif k == _num_accepted:
+                            _status = 0
+                        else:
+                            _status = -1
+                        
+                        _writer.writerow([
+                            _meta["req_id"],
+                            _base_step + k,
+                            k + 1,
+                            f"{_sub_entropy[k]:.4f}",
+                            f"{_sub_p_draft[k]:.6f}",
+                            f"{_sub_p_target[k]:.6f}",       # [新增]
+                            f"{_sub_p_ratio[k]:.6f}",
+                            _status                          # [新增] 1/0/-1
+                        ])
+                    
+                    _cursor += _n_draft
+            # ================= [END] Phase 2: Logging with Result ===================
 
         # Return the metadata for updating selected indices of all requests at once later
         # to avoid frequent HtoD overhead
