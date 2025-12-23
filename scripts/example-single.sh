@@ -23,7 +23,7 @@ temperature=0.6 # sampling temperature
 chunk_size=2048 # chunked prefill size (reduce peak memory)
 
 # spec config
-spec_stride=8 # number of draft token per iteration
+spec_stride=24 # number of draft token per iteration
 budget_ratio=0.05 # sparsity ratio of KV cache
 num_min_budget=128 # minimum number of draft tokens, i.e. budget = max(min_budget, int(len_kv_cache * budget_ratio))
 

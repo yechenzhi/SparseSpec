@@ -349,6 +349,9 @@ class SpecScheduler(BaseScheduler):
         draft_probs_src_tensor_ptrs_host = array.array("q")
         target_probs_src_start_pos_host = array.array("i")
 
+        # for logging
+        _log_req_metadata = [] 
+
         selected_status = (
             Request.ReqExecType.STALL if self.async_on else Request.ReqExecType.VERIFY
         )
@@ -367,6 +370,13 @@ class SpecScheduler(BaseScheduler):
                 num_draft_tokens = end_idx - start_idx - 1  # excluding bonus token
                 assert num_draft_tokens > 0
                 assert num_draft_tokens == request.len_draft_probs
+
+                # for logging
+                _log_req_metadata.append({
+                    "req_id": getattr(request, 'request_id', -1),
+                    "base_step": len(request.token_ids) - num_draft_tokens, # Draft前的步数
+                    "num_draft": num_draft_tokens
+                })
 
                 # Note that bonus token-id is not maintained in token_ids before verify
                 num_draft_tokens_host.append(num_draft_tokens)
@@ -415,6 +425,72 @@ class SpecScheduler(BaseScheduler):
                 token_num_list=num_draft_tokens_host[1:],
             )
             nvtx.range_pop()
+            # import pdb; pdb.set_trace()
+            # ================= [START] Logging Logic (Optimized) =================
+            # 此时 draft_probs_tensor 里只包含 selected_status 的数据，没有任何浪费
+            
+            # 1. 获取对应的 Token ID (复用 draft_token_ids_host)
+            _log_token_ids = torch.frombuffer(
+                draft_token_ids_host, dtype=torch.int32
+            ).to(self.kv_pool.device, non_blocking=True)
+
+            # 2. 计算 Entropy (Sum over vocab)
+            # 只有这里对 full vocab 进行了计算，但这是获取 Entropy 必须的
+            _log_entropy = -torch.sum(
+                draft_probs_tensor * torch.log(draft_probs_tensor + 1e-9), dim=-1
+            )
+
+            # 3. 提取概率并计算 Accept Rate
+            # p_accept = min(1, p_target / p_draft)
+            _rows = torch.arange(draft_probs_tensor.shape[0], device=self.kv_pool.device)
+            _p_draft_token = draft_probs_tensor[_rows, _log_token_ids]
+            _p_target_token = target_probs_tensor[_rows, _log_token_ids]
+            
+            # 注意：如果 p_draft 非常小，除法可能不稳定，加 epsilon
+            _p_accept_ratio = torch.clamp(
+                _p_target_token / (_p_draft_token + 1e-9), max=1.0
+            )
+
+            # 4. 移至 CPU
+            _cpu_entropy = _log_entropy.float().cpu().numpy()
+            _cpu_p_draft = _p_draft_token.float().cpu().numpy()
+            _cpu_p_accept = _p_accept_ratio.float().cpu().numpy()
+
+            # 5. 写入文件 (利用之前收集的 _log_req_metadata，无需再次遍历 active_requests)
+            import csv
+            import os
+            _log_filename = "/root/SparseSpec/result/draft_metrics.csv"
+            _write_header = not os.path.exists(_log_filename)
+            
+            with open(_log_filename, "a", newline="") as _f:
+                _writer = csv.writer(_f)
+                if _write_header:
+                    _writer.writerow([
+                        "req_id", "global_step", "draft_step_idx", 
+                        "entropy", "p_draft", "p_accept"
+                    ])
+                
+                _cursor = 0
+                for _meta in _log_req_metadata:
+                    _n = _meta["num_draft"]
+                    _base = _meta["base_step"]
+                    
+                    # 切片取出当前 request 的数据
+                    _sub_entropy = _cpu_entropy[_cursor : _cursor + _n]
+                    _sub_p_draft = _cpu_p_draft[_cursor : _cursor + _n]
+                    _sub_p_accept = _cpu_p_accept[_cursor : _cursor + _n]
+                    
+                    for k in range(_n):
+                        _writer.writerow([
+                            _meta["req_id"],
+                            _base + k,             # 总共推理步数
+                            k + 1,                 # Draft 推理步数 (1, 2, 3...)
+                            f"{_sub_entropy[k]:.4f}",
+                            f"{_sub_p_draft[k]:.6f}",
+                            f"{_sub_p_accept[k]:.6f}"
+                        ])
+                    _cursor += _n
+            # ================= [END] Logging Logic =================
 
             # 3. perform verification
             nvtx.range_push("Perform verification")

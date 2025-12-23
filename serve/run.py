@@ -608,7 +608,7 @@ if __name__ == "__main__":
     argparser.add_argument(
         "--batch_policy",
         type=str,
-        default="random",
+        default="greedy",
         choices=["naive", "random", "greedy"],
     )
     argparser.add_argument(
